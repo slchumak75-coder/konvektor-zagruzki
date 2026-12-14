@@ -14,7 +14,7 @@
 (``Konvertor-Update-1.10.0.exe`` → 1.10.0) и сравнивается с установленной.
 
 Запускаем установщик тихо (ключи Inno Setup): ``/VERYSILENT``,
-``/SUPPRESSMSGBOXES``, ``/NORESTART``, ``/CLOSEAPPLICATIONS``, плюс
+``/SP-``, ``/SUPPRESSMSGBOXES``, ``/NORESTART``, ``/CLOSEAPPLICATIONS``, плюс
 ``/DIR=<папка установленной программы>`` — чтобы обновление легло поверх, а не
 в папку по умолчанию, и ``/RELAUNCH=1`` — установщик сам откроет программу
 заново после обновления (см. installer/Konvertor.iss).
@@ -249,6 +249,10 @@ def build_update_command(
     parts = [
         f'"{installer}"',
         "/VERYSILENT",
+        # /SP- гасит подсказку «This will install... Continue?»: даже при
+        # /VERYSILENT она показывается, если DisableStartupPrompt=no (см.
+        # docs: Setup Command-Line Parameters) и установщик зависает навсегда.
+        "/SP-",
         "/SUPPRESSMSGBOXES",
         "/NORESTART",
         "/CLOSEAPPLICATIONS",

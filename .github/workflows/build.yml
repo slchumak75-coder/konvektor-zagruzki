@@ -168,20 +168,37 @@ jobs:
           $installLog = Join-Path $env:RUNNER_TEMP "setup-install.log"
           $updateLog = Join-Path $env:RUNNER_TEMP "setup-update.log"
 
-          # 1) Установка в указанную папку (с пробелами в пути) — тихо
-          $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$dir`"","/LOG=`"$installLog`"" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Setup: код $($p.ExitCode)" }
+          # Запуск с таймаутом: если установщик вдруг показал окно и ждёт ответа,
+          # прогон падает за минуту с понятной ошибкой, а не висит до таймаута job.
+          function Invoke-Guarded([string]$file, [string[]]$argList, [string]$what, [int]$sec) {
+            $p = Start-Process -FilePath $file -ArgumentList $argList -PassThru
+            if (-not $p.WaitForExit($sec * 1000)) {
+              try { $p.Kill() } catch {}
+              throw "$what завис на $sec сек — убит (проверьте лог установщика в артефакте)"
+            }
+            if ($p.ExitCode -ne 0) { throw "$what: код $($p.ExitCode)" }
+          }
+
+          # 1) Установка в указанную папку (с пробелами в пути) — тихо.
+          #    /SP- гасит подсказку «This will install...», иначе она показывается
+          #    даже при /VERYSILENT (если DisableStartupPrompt=no) и ждёт ответа.
+          Invoke-Guarded $setup @("/VERYSILENT","/SP-","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$dir`"","/LOG=`"$installLog`"") "Setup" 300
           foreach ($f in "Konvertor.exe", "Konvertor-cli.exe", "unins000.exe") {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "после установки нет $f" }
           }
           Write-Host "Установлено в: $dir"
-          & (Join-Path $dir "Konvertor-cli.exe") --version
-          if ($LASTEXITCODE -ne 0) { throw "установленный Konvertor-cli.exe не запускается" }
+          $verOut = Join-Path $env:RUNNER_TEMP "version.out"
+          $p = Start-Process -FilePath (Join-Path $dir "Konvertor-cli.exe") -ArgumentList "--version" -PassThru -RedirectStandardOutput $verOut
+          if (-not $p.WaitForExit(120000)) {
+            try { $p.Kill() } catch {}
+            throw "Konvertor-cli.exe --version завис"
+          }
+          if ($p.ExitCode -ne 0) { throw "установленный Konvertor-cli.exe не запускается: код $($p.ExitCode)" }
+          Write-Host "Версия из установленной программы: $(Get-Content $verOut -Raw)".Trim()
 
           # 2) Обновление поверх установленной копии: папку НЕ указываем —
           #    установщик должен взять прежнюю из реестра (UsePreviousAppDir).
-          $p = Start-Process -FilePath $update -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=`"$updateLog`"" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Update: код $($p.ExitCode)" }
+          Invoke-Guarded $update @("/VERYSILENT","/SP-","/SUPPRESSMSGBOXES","/NORESTART","/LOG=`"$updateLog`"") "Update" 300
           if (-not (Test-Path (Join-Path $dir "Konvertor.exe"))) { throw "после обновления пропал Konvertor.exe" }
           # второй копии в папке по умолчанию появиться не должно
           $defaultDir = Join-Path $env:LOCALAPPDATA "Programs\Konvertor"
@@ -191,11 +208,22 @@ jobs:
           Write-Host "Обновление встало поверх прежней установки ✓"
 
           # 3) Тихая деинсталляция
-          $unins = Join-Path $dir "unins000.exe"
-          $p = Start-Process -FilePath $unins -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
-          if ($p.ExitCode -ne 0) { throw "Uninstall: код $($p.ExitCode)" }
+          Invoke-Guarded (Join-Path $dir "unins000.exe") @("/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART") "Uninstall" 300
           if (Test-Path (Join-Path $dir "Konvertor.exe")) { throw "после удаления остался Konvertor.exe" }
           Write-Host "Удаление прошло чисто ✓"
+
+      - name: Диагностика установщика (при ошибке)
+        if: failure()
+        shell: pwsh
+        run: |
+          foreach ($f in "$env:RUNNER_TEMP\setup-install.log", "$env:RUNNER_TEMP\setup-update.log") {
+            if (Test-Path $f) {
+              Write-Host "==== $f ===="
+              Get-Content $f | Select-Object -Last 40
+            } else {
+              Write-Host "==== $f — файла нет ===="
+            }
+          }
 
       - name: Упаковать портативный вариант в ZIP
         shell: pwsh

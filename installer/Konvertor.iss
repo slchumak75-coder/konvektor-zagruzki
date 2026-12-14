@@ -86,9 +86,12 @@ UsePreviousPrivileges=yes
 #else
   ; Установка: страница «Выбор папки» обязательна — заказчик просит указывать
   ; папку установки вручную (DefaultDirName лишь подсказывает вариант).
+  ; DisableStartupPrompt=yes: подсказка «This will install... Continue?» перед
+  ; мастером не нужна, а при /VERYSILENT она иначе показывается и УСТАНОВЩИК
+  ; ЗАВИСАЕТ, ожидая ответа (/SUPPRESSMSGBOXES её не гасит) — проверено в CI.
   DisableDirPage=no
   DisableWelcomePage=no
-  DisableStartupPrompt=no
+  DisableStartupPrompt=yes
 #endif
 
 OutputDir=..\installers

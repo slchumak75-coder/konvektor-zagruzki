@@ -158,8 +158,8 @@ def test_build_update_command_quiet_and_dir_quoted():
         app_dir=r"C:\Users\Иван\AppData\Local\Programs\Konvertor",
     )
     assert cmd.startswith(r'"C:\Загрузки\Konvertor-Update-1.10.0.exe"')
-    for key in ("/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS",
-                "/RELAUNCH=1"):
+    for key in ("/VERYSILENT", "/SP-", "/SUPPRESSMSGBOXES", "/NORESTART",
+                "/CLOSEAPPLICATIONS", "/RELAUNCH=1"):
         assert key in cmd, cmd
     # /DIR — кавычки вокруг значения, а не вокруг ключа (так ждёт Inno Setup)
     assert r'/DIR="C:\Users\Иван\AppData\Local\Programs\Konvertor"' in cmd

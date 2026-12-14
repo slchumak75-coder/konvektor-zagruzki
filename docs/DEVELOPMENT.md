@@ -125,7 +125,7 @@ iscc /DMyAppVersion=1.9.29 /DEdition=update installer\Konvertor.iss
 встаёт поверх Setup, а не рядом второй копией. Это значение не менять никогда.
 
 После установки в CI (шаг «Проверить установку и обновление») выполняется
-тихая проверка: Setup `/VERYSILENT /DIR=<папка с пробелами>` → там появляются
+тихая проверка: Setup `/VERYSILENT /SP- /DIR=<папка с пробелами>` → там появляются
 `Konvertor.exe`, `Konvertor-cli.exe`, `unins000.exe`; Update `/VERYSILENT`
 (без `/DIR`) → встаёт в **ту же** папку, второй копии в папке по умолчанию нет;
 затем тихое удаление.
@@ -134,8 +134,11 @@ iscc /DMyAppVersion=1.9.29 /DEdition=update installer\Konvertor.iss
 `konvektor/update_dialog.py`). Сеть не используется — окно ищет **скачанный**
 `Konvertor-Update-<версия>.exe` (или `Konvertor-Setup-…`) в папке программы,
 «Загрузках», на Рабочем столе, в «Документах»; версия читается из имени файла;
-запуск — `Konvertor-Update-….exe /VERYSILENT /SUPPRESSMSGBOXES /NORESTART
-/CLOSEAPPLICATIONS /RELAUNCH=1 /DIR="<папка установленной программы>"`.
+запуск — `Konvertor-Update-….exe /VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART
+/CLOSEAPPLICATIONS /RELAUNCH=1 /DIR="<папка установленной программы>"`
+(`/SP-` гасит подсказку «This will install... Continue?» — без неё тихий запуск
+может зависнуть: подсказка показывается даже при `/VERYSILENT`, если в `.iss`
+`DisableStartupPrompt=no`).
 `/RELAUNCH=1` обрабатывает `[Code]`-функция `ShouldRelaunch` в `.iss` — после
 тихого обновления программа открывается заново. При запуске окно тихо проверяет
 те же папки и при нахождении более нового установщика пишет подсказку внизу.

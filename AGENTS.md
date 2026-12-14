@@ -222,9 +222,10 @@ python -m konvektor.cli --selftest .    # по всему корню — с из
   скачанный `Konvertor-Update-<версия>.exe` (папка программы, Загрузки, Рабочий
   стол, Документы) или файл, указанный вручную; версия читается из имени;
   ставится только строго новее (`update.is_newer` — числами: 1.10.0 > 1.9.29).
-  Запуск: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS
-  /RELAUNCH=1 /DIR="<папка установленной программы>"`. `/RELAUNCH=1` — это
-  `[Code] ShouldRelaunch` в `.iss`.
+  Запуск: `/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS
+  /RELAUNCH=1 /DIR="<папка установленной программы>"`. `/SP-` гасит подсказку
+  «This will install...» (иначе при `/VERYSILENT` возможен зависон), `/RELAUNCH=1`
+  — это `[Code] ShouldRelaunch` в `.iss`.
 * **`/DIR` — кавычки вокруг значения** (`/DIR="C:\Папка с пробелами"`), не вокруг
   ключа; при запуске из исходников (`sys.frozen` нет) `/DIR` не передаётся.
 * Оба установщика собираются в CI; там же тихая проверка: установка в папку с

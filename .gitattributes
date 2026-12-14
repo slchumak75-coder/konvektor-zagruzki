@@ -7,3 +7,6 @@
 *.png binary
 *.xls binary
 *.xlsx binary
+
+# Скрипт установщика Inno Setup: в репозитории UTF-8 с BOM, в рабочей копии CRLF
+*.iss text eol=crlf

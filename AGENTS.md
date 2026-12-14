@@ -68,6 +68,9 @@ Windows-программа (Python + tkinter + PyInstaller), которая пр
 | Папка `склад / поставщик / дата` | `konvektor/pipeline.py` | `output_path_for` (`sklad`, `supplier`), `ConvertOptions` |
 | Колонка «Новинка» в файле | `konvektor/writer.py`, `konvektor/vedomost.py` | `WorkbookPayload.with_novinka`, `_write_data_sheet`, `Item.novinka` |
 | Ключи командной строки | `konvektor/cli.py` | `build_parser`, `main` (`--vedomost`, `--match`, `--sklad`, `--supplier`) |
+| Установщик (Setup / Update), выбор папки | `installer/Konvertor.iss` | `Edition=setup` / `Edition=update`, `DefaultDirName`, `DisableDirPage`, `[Code] ShouldRelaunch` |
+| Пункт меню «Настройки → Обновление программы…» | `konvektor/update_dialog.py`, `konvektor/gui.py` | `UpdateDialog`, `on_check_update`, `_check_update_on_start`, `_install_update` |
+| Поиск скачанного обновления, версии, команда запуска | `konvektor/update.py` | `parse_version`, `is_newer`, `find_packages`, `check_package`, `build_update_command`, `run_updater` |
 | Сборка/CI | `.github/workflows/build.yml` | — |
 
 ## 4. Алгоритм добавления нового поставщика (пошагово)
@@ -106,12 +109,20 @@ Windows-программа (Python + tkinter + PyInstaller), которая пр
 ## 5. Как проверить, что ничего не сломано
 
 ```bash
-python -m pytest -q                    # 332 теста, должно быть «все прошли»
-python -m konvektor.cli --selftest .    # «САМОПРОВЕРКА: OK — … 301 позиция, 0 ошибок»
+python -m pytest -q                    # 433 теста, должно быть «все прошли»
+python -m konvektor.cli --selftest .    # по всему корню — с известными ошибками новых образцов
 ```
+
+Эталон «301 позиция, 0 ошибок» проверяется на **10 файлах** из
+`tests/conftest.py::KNOWN_FILES` (тест `test_selftest` копирует их во временную
+папку; так же делает CI). По всему корню `--selftest .` теперь видит и новые файлы
+поставщиков (МАВ, Элсви, цветогамма, компл мир, ТД Комплект) — с ними ошибки/предупреждения
+ожидаемы, это не регрессия.
 
 Для Windows-сборки: после пуша зайти в Actions и убедиться, что job
 `Сборка .exe (Windows)` зелёный и артефакт `Konvertor-windows` появился.
+Там должны быть `Konvertor-Setup-<версия>.exe` и `Konvertor-Update-<версия>.exe`
+(см. раздел «Выпуск: Setup и Update» ниже).
 В этом job собранный `.exe` дополнительно проверяется командами `--version`,
 `--explain "КХ2104033 (1).xls"`,
 `--diagnose "КХ2104033 (1).xls"` и `--selftest .`; вывод `--diagnose` на образце
@@ -198,9 +209,33 @@ python -m konvektor.cli --selftest .    # «САМОПРОВЕРКА: OK — …
 * Тесты на всё это — `tests/test_meta.py` (в том числе таблица ожидаемых
   реквизитов по всем 10 образцам: `EXPECTED`).
 
+### Выпуск: Setup и Update (с 1.9.29)
+
+* **Два файла из одного скрипта** `installer/Konvertor.iss` (Inno Setup 6,
+  UTF-8 **с BOM**): `/DEdition=setup` → `Konvertor-Setup-<версия>.exe`
+  (страница «Выбор папки» обязательна: `DisableDirPage=no`), `/DEdition=update`
+  → `Konvertor-Update-<версия>.exe` (`DisableDirPage=yes`, папку берёт из
+  реестра — `UsePreviousAppDir=yes` — или из `/DIR=...`).
+* **`AppId` один навсегда** — по нему Update встаёт поверх Setup. Поменяете —
+  обновление поставит вторую копию рядом.
+* **Сети в рантайме нет**: «Настройки ▾ → Обновление программы…» ищет уже
+  скачанный `Konvertor-Update-<версия>.exe` (папка программы, Загрузки, Рабочий
+  стол, Документы) или файл, указанный вручную; версия читается из имени;
+  ставится только строго новее (`update.is_newer` — числами: 1.10.0 > 1.9.29).
+  Запуск: `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS
+  /RELAUNCH=1 /DIR="<папка установленной программы>"`. `/RELAUNCH=1` — это
+  `[Code] ShouldRelaunch` в `.iss`.
+* **`/DIR` — кавычки вокруг значения** (`/DIR="C:\Папка с пробелами"`), не вокруг
+  ключа; при запуске из исходников (`sys.frozen` нет) `/DIR` не передаётся.
+* Оба установщика собираются в CI; там же тихая проверка: установка в папку с
+  пробелами → обновление без `/DIR` (встаёт туда же, второй копии нет) → удаление.
+  Инструкции — `docs/DEVELOPMENT.md`, «Установщики: Setup и Update».
+* Из имени файла: `Konvertor-Update-1.10.0 (1).exe` (повторное скачивание) —
+  тоже валидный пакет; `Konvertor-Updater-1.0.exe` — нет.
+
 ## 7. Что стоит сделать дальше (идеи бэклога)
 
-1. Запоминать последнюю папку/настройки в `%APPDATA%\Konvertor\settings.json`.
+1. ~~Запоминать последнюю папку/настройки в `%APPDATA%\Konvertor\settings.json`~~ — сделано (1.9.17+; ключ `last_update_file` добавлен в 1.9.29).
 2. Подсветка ошибок прямо в листе «Данные» (красная заливка ячеек с расхождением).
 3. Сопоставление товаров со справочником (по штрихкоду/артикулу) и заполнение
    пустых артикулов из накопленной базы.
@@ -220,4 +255,8 @@ gh run watch                      # следить за последней
 gh release list                   # релизы
 ```
 
-Тег `vX.Y.Z` + пуш тега → релиз с `.exe` (см. `docs/DEVELOPMENT.md`).
+Тег `vX.Y.Z` + пуш тега → релиз с `Konvertor-Setup-X.Y.Z.exe`,
+`Konvertor-Update-X.Y.Z.exe`, `.exe` и ZIP (см. `docs/DEVELOPMENT.md`).
+Перед тегом обновить версию в `konvektor/__init__.py`, `pyproject.toml`,
+`CHANGELOG.md` и `installer/Konvertor.iss` (значение по умолчанию, если ISCC
+запускают без `/DMyAppVersion`).

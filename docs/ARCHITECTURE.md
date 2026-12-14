@@ -47,6 +47,10 @@
 | `konvektor/pipeline.py` | сквозной сценарий, режимы, статистика | `convert`, `ConvertOptions`, `ConvertResult`, `selftest` |
 | `konvektor/cli.py` | консоль | `main(argv)` |
 | `konvektor/gui.py` | окно tkinter | `main(argv)`, `KonvertorApp` |
+| `konvektor/settings.py` | настройки окна в `%APPDATA%/Konvertor/settings.json` | `load_settings`, `save_settings` |
+| `konvektor/update.py` | обновление из скачанного установщика (без сети): версии из имён файлов, поиск `Konvertor-Update-*.exe`, команда тихого запуска | `parse_version`, `is_newer`, `find_packages`, `check_package`, `build_update_command`, `run_updater` |
+| `konvektor/update_dialog.py` | окно «Настройки → Обновление программы…» | `UpdateDialog` |
+| `installer/Konvertor.iss` | установщик Inno Setup: издание `setup` (выбор папки) и `update` (поверх установленной копии) | — |
 
 ## Поток данных
 
@@ -158,6 +162,20 @@
 * «Проверки»: тип, файл, строка, наименование, поле, значение в документе,
   расчёт, разница, комментарий; цветовая заливка по типу;
 * «Сводка»: статистика по файлам, итог, легенда, замечания по чтению.
+
+### Установка и обновление (вне Python-ядра)
+
+* Сборка: PyInstaller → `dist/Konvertor.exe`, `dist/Konvertor-cli.exe`, затем
+  Inno Setup (`installer/Konvertor.iss`) с `/DEdition=setup` и `/DEdition=update`
+  → `Konvertor-Setup-<версия>.exe` и `Konvertor-Update-<версия>.exe`. Один `AppId`
+  у обоих — обновление встаёт поверх установки.
+* В программе обновление — это **файл**, который пользователь уже скачал
+  (сети в рантайме нет): `update.check_package` сверяет версию из имени файла с
+  `__version__`, `update.run_updater` запускает установщик тихо с `/DIR=<папка
+  установленной программы>` и `/RELAUNCH=1`; `/RELAUNCH=1` обрабатывает
+  `[Code]`-функция `ShouldRelaunch` в `.iss`, чтобы программа открылась заново.
+* Папка установленной программы определяется по `sys.executable` в собранном
+  `.exe` (`update.current_app_dir`); при запуске из исходников — пусто.
 
 ## Расширение
 

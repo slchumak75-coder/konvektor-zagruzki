@@ -16,3 +16,7 @@ __pycache__/
 Дата не найдена.xlsx
 konvektor_out/
 ~$*.xlsx
+
+# Результаты сборки установщиков Inno Setup (см. installer/Konvertor.iss)
+installers/
+installer-out/

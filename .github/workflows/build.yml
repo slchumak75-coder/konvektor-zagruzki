@@ -4,7 +4,10 @@ name: Сборка Windows-приложения
 #   * push в любую ветку;
 #   * pull request;
 #   * ручной запуск из вкладки Actions;
-#   * тег вида v1.0.0 — дополнительно публикуется релиз с готовыми .exe.
+#   * тег вида v1.0.0 — дополнительно публикуется релиз с готовыми файлами:
+#       Konvertor-Setup-<версия>.exe    — полная установка (выбор папки);
+#       Konvertor-Update-<версия>.exe   — обновление поверх установленной копии;
+#       Konvertor-cli.exe, Konvertor-windows.zip — портативный вариант.
 on:
   push:
     branches: ["**"]
@@ -40,8 +43,22 @@ jobs:
       - name: Тесты
         run: python -m pytest -q
 
-      - name: Самопроверка на файлах-образцах
-        run: python -m konvektor.cli --selftest . -q || echo "::warning::selftest has known extra files (coloramma/mav) — continue"
+      - name: Самопроверка на 10 эталонных образцах
+        shell: bash
+        run: |
+          # В корне репозитория лежат и новые файлы поставщиков (МАВ, Элсви,
+          # цветогамма, компл мир…), с ними у самопроверки есть известные
+          # предупреждения/ошибки в служебных файлах. Эталон — те же 10 файлов,
+          # что и в tests/conftest.py::KNOWN_FILES: 301 позиция, 0 ошибок.
+          rm -rf /tmp/selftest && mkdir -p /tmp/selftest
+          python - <<'PY'
+          import shutil
+          from pathlib import Path
+          from tests.conftest import KNOWN_FILES, ROOT
+          for name in KNOWN_FILES:
+              shutil.copy2(ROOT / name, Path("/tmp/selftest") / name)
+          PY
+          python -m konvektor.cli --selftest /tmp/selftest
 
   # ------------------------------------------------- приложение для Windows
   build-windows:
@@ -60,6 +77,15 @@ jobs:
 
       - name: Установить зависимости
         run: pip install -r requirements-dev.txt
+
+      - name: Версия программы
+        id: ver
+        shell: pwsh
+        run: |
+          $v = python -c "from konvektor import __version__; print(__version__)"
+          if ($LASTEXITCODE -ne 0 -or -not $v) { throw "не удалось прочитать версию" }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          Write-Host "Версия: $v"
 
       - name: Собрать оконную версию (Konvertor.exe)
         shell: pwsh
@@ -86,14 +112,103 @@ jobs:
           if (-not (Test-Path .\dist\Konvertor.exe)) { throw "Konvertor.exe не собран" }
           Get-Item .\dist\Konvertor.exe, .\dist\Konvertor-cli.exe | Format-Table Name, Length
 
-      - name: Упаковать в ZIP
+      # ------------------------------------------------ установщик Inno Setup
+      - name: Найти компилятор Inno Setup (ISCC.exe)
+        id: iscc
         shell: pwsh
         run: |
+          # На windows-latest Inno Setup 6 обычно уже установлен; если нет
+          # (новые образы без него) — ставим через Chocolatey.
+          $candidates = @(
+            "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
+            "${env:ProgramFiles}\Inno Setup 6\ISCC.exe",
+            "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
+            "C:\ProgramData\chocolatey\bin\ISCC.exe"
+          )
+          $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $iscc) {
+            Write-Host "Inno Setup не найден — устанавливаю через choco…"
+            choco install innosetup -y --no-progress
+            if ($LASTEXITCODE -ne 0) { throw "не удалось установить Inno Setup" }
+            $iscc = $candidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          }
+          if (-not $iscc) { throw "ISCC.exe не найден после установки Inno Setup" }
+          "iscc=$iscc" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          & $iscc --version 2>&1 | Select-Object -First 2
+
+      - name: Собрать установщик Konvertor-Setup (выбор папки)
+        shell: pwsh
+        run: |
+          $iscc = "${{ steps.iscc.outputs.iscc }}"
+          $v = "${{ steps.ver.outputs.version }}"
+          & $iscc "/DMyAppVersion=$v" "/DEdition=setup" "installer\Konvertor.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC (setup): код $LASTEXITCODE" }
+          $f = "installers\Konvertor-Setup-$v.exe"
+          if (-not (Test-Path $f)) { throw "не собран $f" }
+          Get-Item $f | Format-Table Name, Length
+
+      - name: Собрать установщик Konvertor-Update (обновление)
+        shell: pwsh
+        run: |
+          $iscc = "${{ steps.iscc.outputs.iscc }}"
+          $v = "${{ steps.ver.outputs.version }}"
+          & $iscc "/DMyAppVersion=$v" "/DEdition=update" "installer\Konvertor.iss"
+          if ($LASTEXITCODE -ne 0) { throw "ISCC (update): код $LASTEXITCODE" }
+          $f = "installers\Konvertor-Update-$v.exe"
+          if (-not (Test-Path $f)) { throw "не собран $f" }
+          Get-Item $f | Format-Table Name, Length
+
+      - name: Проверить установку и обновление (тихий режим)
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
+          $setup = (Resolve-Path "installers\Konvertor-Setup-$v.exe").Path
+          $update = (Resolve-Path "installers\Konvertor-Update-$v.exe").Path
+          $dir = Join-Path $env:RUNNER_TEMP "Konvertor Install Test"
+          $installLog = Join-Path $env:RUNNER_TEMP "setup-install.log"
+          $updateLog = Join-Path $env:RUNNER_TEMP "setup-update.log"
+
+          # 1) Установка в указанную папку (с пробелами в пути) — тихо
+          $p = Start-Process -FilePath $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$dir`"","/LOG=`"$installLog`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Setup: код $($p.ExitCode)" }
+          foreach ($f in "Konvertor.exe", "Konvertor-cli.exe", "unins000.exe") {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "после установки нет $f" }
+          }
+          Write-Host "Установлено в: $dir"
+          & (Join-Path $dir "Konvertor-cli.exe") --version
+          if ($LASTEXITCODE -ne 0) { throw "установленный Konvertor-cli.exe не запускается" }
+
+          # 2) Обновление поверх установленной копии: папку НЕ указываем —
+          #    установщик должен взять прежнюю из реестра (UsePreviousAppDir).
+          $p = Start-Process -FilePath $update -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=`"$updateLog`"" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Update: код $($p.ExitCode)" }
+          if (-not (Test-Path (Join-Path $dir "Konvertor.exe"))) { throw "после обновления пропал Konvertor.exe" }
+          # второй копии в папке по умолчанию появиться не должно
+          $defaultDir = Join-Path $env:LOCALAPPDATA "Programs\Konvertor"
+          if (Test-Path (Join-Path $defaultDir "Konvertor.exe")) {
+            throw "обновление поставило вторую копию в $defaultDir вместо прежней папки"
+          }
+          Write-Host "Обновление встало поверх прежней установки ✓"
+
+          # 3) Тихая деинсталляция
+          $unins = Join-Path $dir "unins000.exe"
+          $p = Start-Process -FilePath $unins -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Uninstall: код $($p.ExitCode)" }
+          if (Test-Path (Join-Path $dir "Konvertor.exe")) { throw "после удаления остался Konvertor.exe" }
+          Write-Host "Удаление прошло чисто ✓"
+
+      - name: Упаковать портативный вариант в ZIP
+        shell: pwsh
+        run: |
+          $v = "${{ steps.ver.outputs.version }}"
           New-Item -ItemType Directory -Force -Path package | Out-Null
           Copy-Item -Force dist\Konvertor.exe package\
           Copy-Item -Force dist\Konvertor-cli.exe package\
+          Copy-Item -Force "installers\Konvertor-Setup-$v.exe" package\
+          Copy-Item -Force "installers\Konvertor-Update-$v.exe" package\
           if (Test-Path README.md) { Copy-Item -Force README.md package\README.md }
           Compress-Archive -Path package\* -DestinationPath Konvertor-windows.zip -Force
+          Get-Item Konvertor-windows.zip | Format-Table Name, Length
 
       - name: Сохранить готовые файлы
         uses: actions/upload-artifact@v4
@@ -102,6 +217,7 @@ jobs:
           path: |
             dist/Konvertor.exe
             dist/Konvertor-cli.exe
+            installers/*.exe
             Konvertor-windows.zip
           retention-days: 90
 
@@ -110,15 +226,19 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
+            installers/Konvertor-Setup-*.exe
+            installers/Konvertor-Update-*.exe
             dist/Konvertor.exe
             dist/Konvertor-cli.exe
             Konvertor-windows.zip
           generate_release_notes: true
           body: |
-            Готовые файлы для Windows:
+            Готовые файлы для Windows (версия ${{ steps.ver.outputs.version }}):
 
-            * `Konvertor.exe` — оконная программа (просто запустить).
+            * `Konvertor-Setup-<версия>.exe` — **установка**: спросит папку, сделает ярлыки, добавит программу в «Установка и удаление программ».
+            * `Konvertor-Update-<версия>.exe` — **обновление**: ставится поверх уже установленной копии (папка не спрашивается). Можно также указать его в программе: «Настройки ▾ → Обновление программы…».
+            * `Konvertor.exe` — оконная версия без установки (портативно).
             * `Konvertor-cli.exe` — консольная версия для пакетной обработки.
-            * `Konvertor-windows.zip` — оба файла + инструкция.
+            * `Konvertor-windows.zip` — всё перечисленное одним архивом.
 
-            Скачайте ZIP, распакуйте в любую папку и запустите `Konvertor.exe`.
+            Обновление: скачайте `Konvertor-Update-<версия>.exe` и либо запустите его двойным щелчком, либо в программе откройте «Настройки ▾ → Обновление программы…» — она сама найдёт скачанный файл в «Загрузках» и установит его.

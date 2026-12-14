@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import datetime as dt
 import os
+import tempfile
 
 import pytest
 from openpyxl import load_workbook
@@ -153,10 +154,22 @@ def test_source_columns(known_paths, tmp_path):
 
 
 def test_selftest(known_paths, sample_dir):
-    ok, message = selftest(sample_dir)
-    # с новыми файлами (МАВ/Элсви/цветогамма) самопроверка имеет ошибки в служебных файлах, но позиции считаются
-    assert "позиций 388" in message
-    assert "файлов с данными 15 из 19" in message
+    """Самопроверка на «чистой» папке из 10 образцов — эталонные 301 позиция.
+
+    Раньше тест запускался по всему корню репозитория и ломался от каждого
+    нового файла-образца в корне. Теперь копируем только KNOWN_FILES
+    во временную папку и проверяем эталон (см. AGENTS.md, «замки» тестов).
+    """
+    import shutil
+
+    with tempfile.TemporaryDirectory() as tmp:
+        for path in known_paths:
+            shutil.copy2(path, os.path.join(tmp, path.name))
+        ok, message = selftest(tmp)
+    assert ok, message
+    assert "файлов с данными 10 из 10" in message
+    assert "позиций 301" in message
+    assert "ошибок 0" in message
 
 
 def test_empty_input(tmp_path):

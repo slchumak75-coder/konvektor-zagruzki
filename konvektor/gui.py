@@ -26,6 +26,8 @@ import traceback
 from typing import List, Optional, Tuple
 
 from . import APP_NAME, __version__
+from . import update as update_mod
+from .update_dialog import UpdateDialog
 from .extract import Item
 from .pipeline import (
     MODE_COMBINED,
@@ -217,6 +219,8 @@ class KonvertorApp(_Base):
         self._maximize()
         self.after(120, self._poll_queue)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
+        # тихая проверка: вдруг рядом уже лежит скачанный файл обновления
+        self.after(1500, self._check_update_on_start)
 
     # ------------------------------------------------------------------ UI
     def _set_window_icon(self) -> None:
@@ -319,6 +323,8 @@ class KonvertorApp(_Base):
         table_menu.add_separator()
         table_menu.add_command(label="Сбросить ширину колонок", command=self.on_reset_column_widths)
         table_menu.add_command(label="Сохранить настройки", command=self.on_save_settings)
+        table_menu.add_separator()
+        table_menu.add_command(label="Обновление программы…", command=self.on_check_update)
         table_mb["menu"] = table_menu
         table_mb.pack(side="left")
         self.table_mb = table_mb
@@ -721,6 +727,106 @@ class KonvertorApp(_Base):
     def _on_close_save_threshold(self, val: int) -> None:
         # заглушка для тестов
         pass
+
+    # ------------------------------------------------------------- обновление
+    def _update_settings_data(self) -> dict:
+        """Настройки, относящиеся к обновлению (из settings.json)."""
+        try:
+            return app_settings.load_settings()
+        except Exception:  # noqa: BLE001
+            return {}
+
+    def on_check_update(self) -> None:
+        """Меню «Настройки → Обновление программы…»: окно поиска и установки обновления."""
+        dialog = UpdateDialog(
+            self,
+            on_install=self._install_update,
+            current=__version__,
+            search_dirs=[d for d in (self._update_extra_dirs(),) if d],
+        )
+        self._update_dialog = dialog
+        try:
+            dialog.win.grab_set()
+        except Exception:  # noqa: BLE001 - модальность не критична
+            pass
+        try:
+            dialog.win.wait_window()
+        except Exception:  # noqa: BLE001 - без ожидания результат тот же
+            pass
+
+    def _update_extra_dirs(self):
+        """Папка последнего выбранного файла обновления (если её запомнили)."""
+        data = self._update_settings_data()
+        last = str(data.get("last_update_file") or "")
+        return os.path.dirname(last) if last else ""
+
+    def _check_update_on_start(self) -> None:
+        """При запуске тихо проверить стандартные папки на новый установщик.
+
+        Ничего не скачиваем (сети нет): только смотрим, не лежит ли рядом
+        скачанный пользователем Konvertor-Update-<версия>.exe новее текущей.
+        Нашлось — показываем подсказку внизу окна, а не лезем модальным окном.
+        """
+        try:
+            if not self.winfo_exists():
+                return
+            data = self._update_settings_data()
+            extra = []
+            last = str(data.get("last_update_file") or "")
+            if last:
+                extra.append(os.path.dirname(last))
+            dirs = update_mod.default_search_dirs(
+                update_mod.current_app_dir(), extra
+            )
+            if not dirs:
+                dirs = [documents_dir()]
+            found = update_mod.find_newest_package(dirs, __version__)
+            if not found:
+                return
+            version = update_mod.version_of_package(found)
+            if version is None:
+                return
+            self._update_found = found
+            text = (
+                f"Найдено обновление {update_mod.version_text(version)}: "
+                f"{os.path.basename(found)} — «Настройки ▾» → «Обновление программы…»"
+            )
+            if not self.hint_var.get():
+                self.hint_var.set(text)
+        except Exception:  # noqa: BLE001 - проверка обновления не должна ломать запуск
+            pass
+
+    def _install_update(self, installer: str) -> bool:
+        """Запустить установщик обновления и закрыть окно программы.
+
+        Установщик запускается тихо (``/VERYSILENT``) с ``/DIR=<папка
+        установленной программы>`` и ``/RELAUNCH=1``: он сам обновит файлы и
+        откроет программу заново. Перед запуском сохраняем настройки и
+        запоминаем путь к файлу обновления.
+        """
+        try:
+            data = app_settings.load_settings()
+            data["last_update_file"] = installer
+            app_settings.save_settings(data)
+        except Exception:  # noqa: BLE001
+            pass
+        if self._running:
+            return False
+        app_dir = self._app_dir_for_update(update_mod.current_app_dir())
+        # сначала запускаем установщик (тихо, поверх установленной копии),
+        # и только если он действительно стартовал — закрываем окно и сохраняем настройки
+        if not update_mod.run_updater(installer, app_dir=app_dir, relaunch=True):
+            return False
+        try:
+            self._on_close()
+        except Exception:  # noqa: BLE001 - окно уже всё равно закрываем
+            pass
+        return True
+
+    @staticmethod
+    def _app_dir_for_update(app_dir: str):
+        """Папка программы для /DIR: только если это правда установленная копия."""
+        return app_dir if app_dir and os.path.isdir(app_dir) else ""
 
     def _restore_settings(self) -> None:
         """Восстановить настройки при запуске."""

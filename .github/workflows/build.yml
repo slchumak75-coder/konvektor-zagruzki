@@ -185,7 +185,7 @@ jobs:
               try { $p.Kill() } catch {}
               Fail "$what завис на $sec сек — убит (окно ожидало ответа?)"
             }
-            if ($p.ExitCode -ne 0) { Fail "$what: код $($p.ExitCode)" }
+            if ($p.ExitCode -ne 0) { Fail "${what}: код $($p.ExitCode)" }
           }
 
           try {
@@ -205,7 +205,7 @@ jobs:
               Fail "Konvertor-cli.exe --version завис"
             }
             if ($p.ExitCode -ne 0) { Fail "установленный Konvertor-cli.exe не запускается: код $($p.ExitCode)" }
-            Write-Host "Версия из установленной программы: $(Get-Content $verOut -Raw)".TrimEnd()
+            Write-Host ("Версия из установленной программы: " + (Get-Content $verOut -Raw))
 
             # 2) Обновление поверх установленной копии: папку НЕ указываем —
             #    установщик должен взять прежнюю из реестра (UsePreviousAppDir).

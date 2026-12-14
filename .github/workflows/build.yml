@@ -161,56 +161,90 @@ jobs:
       - name: Проверить установку и обновление (тихий режим)
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
           $v = "${{ steps.ver.outputs.version }}"
           $setup = (Resolve-Path "installers\Konvertor-Setup-$v.exe").Path
           $update = (Resolve-Path "installers\Konvertor-Update-$v.exe").Path
           $dir = Join-Path $env:RUNNER_TEMP "Konvertor Install Test"
           $installLog = Join-Path $env:RUNNER_TEMP "setup-install.log"
           $updateLog = Join-Path $env:RUNNER_TEMP "setup-update.log"
+          $stage = "подготовка"
 
-          # Запуск с таймаутом: если установщик вдруг показал окно и ждёт ответа,
-          # прогон падает за минуту с понятной ошибкой, а не висит до таймаута job.
-          function Invoke-Guarded([string]$file, [string[]]$argList, [string]$what, [int]$sec) {
-            $p = Start-Process -FilePath $file -ArgumentList $argList -PassThru
+          # Ошибка уходит в аннотации (::error::) — их видно и без логов job.
+          function Fail([string]$msg) {
+            Write-Host "::error::[$stage] $msg"
+            throw "[$stage] $msg"
+          }
+
+          # Запуск с таймаутом и ОДНОЙ строкой аргументов (Start-Process иначе
+          # может перемолоть кавычки в /DIR="папка с пробелами").
+          function Invoke-Guarded([string]$file, [string]$argLine, [string]$what, [int]$sec) {
+            $script:stage = $what
+            $p = Start-Process -FilePath $file -ArgumentList $argLine -PassThru
             if (-not $p.WaitForExit($sec * 1000)) {
               try { $p.Kill() } catch {}
-              throw "$what завис на $sec сек — убит (проверьте лог установщика в артефакте)"
+              Fail "$what завис на $sec сек — убит (окно ожидало ответа?)"
             }
-            if ($p.ExitCode -ne 0) { throw "$what: код $($p.ExitCode)" }
+            if ($p.ExitCode -ne 0) { Fail "$what: код $($p.ExitCode)" }
           }
 
-          # 1) Установка в указанную папку (с пробелами в пути) — тихо.
-          #    /SP- гасит подсказку «This will install...», иначе она показывается
-          #    даже при /VERYSILENT (если DisableStartupPrompt=no) и ждёт ответа.
-          Invoke-Guarded $setup @("/VERYSILENT","/SP-","/SUPPRESSMSGBOXES","/NORESTART","/DIR=`"$dir`"","/LOG=`"$installLog`"") "Setup" 300
-          foreach ($f in "Konvertor.exe", "Konvertor-cli.exe", "unins000.exe") {
-            if (-not (Test-Path (Join-Path $dir $f))) { throw "после установки нет $f" }
-          }
-          Write-Host "Установлено в: $dir"
-          $verOut = Join-Path $env:RUNNER_TEMP "version.out"
-          $p = Start-Process -FilePath (Join-Path $dir "Konvertor-cli.exe") -ArgumentList "--version" -PassThru -RedirectStandardOutput $verOut
-          if (-not $p.WaitForExit(120000)) {
-            try { $p.Kill() } catch {}
-            throw "Konvertor-cli.exe --version завис"
-          }
-          if ($p.ExitCode -ne 0) { throw "установленный Konvertor-cli.exe не запускается: код $($p.ExitCode)" }
-          Write-Host "Версия из установленной программы: $(Get-Content $verOut -Raw)".Trim()
+          try {
+            # 1) Установка в папку с пробелами — тихо. /SP- гасит подсказку
+            #    «This will install...», иначе при /VERYSILENT возможен зависон.
+            Invoke-Guarded $setup ('/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /DIR="' + $dir + '" /LOG="' + $installLog + '"') "Setup" 300
+            foreach ($f in "Konvertor.exe", "Konvertor-cli.exe", "unins000.exe") {
+              if (-not (Test-Path (Join-Path $dir $f))) { Fail "после установки нет $f" }
+            }
+            Write-Host "Установлено в: $dir"
 
-          # 2) Обновление поверх установленной копии: папку НЕ указываем —
-          #    установщик должен взять прежнюю из реестра (UsePreviousAppDir).
-          Invoke-Guarded $update @("/VERYSILENT","/SP-","/SUPPRESSMSGBOXES","/NORESTART","/LOG=`"$updateLog`"") "Update" 300
-          if (-not (Test-Path (Join-Path $dir "Konvertor.exe"))) { throw "после обновления пропал Konvertor.exe" }
-          # второй копии в папке по умолчанию появиться не должно
-          $defaultDir = Join-Path $env:LOCALAPPDATA "Programs\Konvertor"
-          if (Test-Path (Join-Path $defaultDir "Konvertor.exe")) {
-            throw "обновление поставило вторую копию в $defaultDir вместо прежней папки"
-          }
-          Write-Host "Обновление встало поверх прежней установки ✓"
+            $stage = "запуск Konvertor-cli.exe --version"
+            $verOut = Join-Path $env:RUNNER_TEMP "version.out"
+            $p = Start-Process -FilePath (Join-Path $dir "Konvertor-cli.exe") -ArgumentList "--version" -PassThru -RedirectStandardOutput $verOut
+            if (-not $p.WaitForExit(120000)) {
+              try { $p.Kill() } catch {}
+              Fail "Konvertor-cli.exe --version завис"
+            }
+            if ($p.ExitCode -ne 0) { Fail "установленный Konvertor-cli.exe не запускается: код $($p.ExitCode)" }
+            Write-Host "Версия из установленной программы: $(Get-Content $verOut -Raw)".TrimEnd()
 
-          # 3) Тихая деинсталляция
-          Invoke-Guarded (Join-Path $dir "unins000.exe") @("/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART") "Uninstall" 300
-          if (Test-Path (Join-Path $dir "Konvertor.exe")) { throw "после удаления остался Konvertor.exe" }
-          Write-Host "Удаление прошло чисто ✓"
+            # 2) Обновление поверх установленной копии: папку НЕ указываем —
+            #    установщик должен взять прежнюю из реестра (UsePreviousAppDir).
+            Invoke-Guarded $update ('/VERYSILENT /SP- /SUPPRESSMSGBOXES /NORESTART /LOG="' + $updateLog + '"') "Update" 300
+            $stage = "проверка после обновления"
+            if (-not (Test-Path (Join-Path $dir "Konvertor.exe"))) { Fail "после обновления пропал Konvertor.exe" }
+            # второй копии в папке по умолчанию появиться не должно
+            $defaultDir = Join-Path $env:LOCALAPPDATA "Programs\Konvertor"
+            if (Test-Path (Join-Path $defaultDir "Konvertor.exe")) {
+              Fail "обновление поставило вторую копию в $defaultDir вместо прежней папки"
+            }
+            Write-Host "Обновление встало поверх прежней установки ✓"
+
+            # 3) Тихая деинсталляция
+            Invoke-Guarded (Join-Path $dir "unins000.exe") '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' "Uninstall" 300
+            $stage = "проверка после удаления"
+            if (Test-Path (Join-Path $dir "Konvertor.exe")) { Fail "после удаления остался Konvertor.exe" }
+            Write-Host "Удаление прошло чисто ✓"
+          } catch {
+            # Детали — в warning-аннотации: их тоже видно через API без логов.
+            if (Test-Path $dir) {
+              $names = (Get-ChildItem $dir -Name | Select-Object -First 12) -join ", "
+              Write-Host "::warning::папка установки ($dir): $names"
+            } else {
+              Write-Host "::warning::папки установки нет: $dir"
+            }
+            foreach ($lf in $installLog, $updateLog) {
+              if (Test-Path $lf) {
+                $tail = ((Get-Content $lf | Select-Object -Last 6) -join " | ")
+                # % и переводы строк ломают workflow-команды ::warning::
+                $tail = $tail -replace '%', ' ' -replace '\s+', ' '
+                if ($tail.Length -gt 900) { $tail = $tail.Substring($tail.Length - 900) }
+                Write-Host "::warning::хвост $(Split-Path $lf -Leaf): $tail"
+              } else {
+                Write-Host "::warning::$(Split-Path $lf -Leaf) не создан"
+              }
+            }
+            throw
+          }
 
       - name: Диагностика установщика (при ошибке)
         if: failure()
